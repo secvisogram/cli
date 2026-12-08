@@ -1,0 +1,144 @@
+{% comment %}
+  Example custom template for `secvisogram-render`. Copy it and change it.
+
+    secvisogram-render render advisory.json \
+      --template examples/custom-template.liquid \
+      --variables examples/variables.json
+
+  A custom template is a single Liquid file (https://liquidjs.com/) that fully
+  replaces the bundled template. Any file name works; `.liquid` is only a
+  convention. The same file is used for CSAF 2.0 and 2.1 documents, so it
+  only uses fields that exist in both versions. If you use a field that only
+  exists in one version, it renders as empty for the other.
+
+  THE STABLE TEMPLATE CONTRACT
+  You can rely on these across releases of @secvisogram/html-template:
+    - the enriched document fields: the CSAF fields below `document` and
+      `vulnerabilities`, plus the fields added by the library, such as
+      `notes_summary`, `notes_details`, ... (notes sorted into categories) and
+      `max_base_score`
+    - the custom filters `secure_href`, `upper_first` and
+      `remove_trailing_comma`, plus Liquid's built-in filters
+    - the values from the `--variables` file, available only as `variables`
+
+  UNSTABLE RESOURCES
+  Everything whose name starts with an underscore is NOT part of the contract.
+  The library offers the stylesheets of the bundled templates as such
+  partials (`_gutenberg_css`, `_modern_css` and `_preview_css`). They work
+  today, but their name or content may change in any release, so this example
+  does not use them and carries its own small stylesheet below instead.
+
+  ESCAPING
+  All output is HTML-escaped by default. Add `| raw` only for values that are
+  already HTML: the markdown fields rendered by the library (such as
+  `note.text`) and HTML you prepared yourself.
+
+  Custom templates are trusted input and are not sandboxed. Only render
+  templates you trust.
+{% endcomment -%}
+<!DOCTYPE html>
+<html lang="{{ document.lang | default: 'en' }}">
+  <head>
+    <meta charset="utf-8" />
+    <title>{{ document.title }}</title>
+    <style>
+      body {
+        max-width: 48rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        font-family: system-ui, sans-serif;
+        line-height: 1.5;
+        color: #1a1a1a;
+      }
+      h1,
+      h2 {
+        line-height: 1.2;
+      }
+      h2 {
+        margin-top: 2rem;
+        border-bottom: 1px solid #ddd;
+        padding-bottom: 0.25rem;
+      }
+      img {
+        float: right;
+      }
+      a {
+        color: #1f6fd4;
+      }
+      footer {
+        margin-top: 3rem;
+        border-top: 1px solid #ddd;
+        padding-top: 0.5rem;
+        color: #666;
+        font-size: 0.875rem;
+      }
+      @media print {
+        body {
+          max-width: none;
+          margin: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    {% comment %}
+      `variables.logo` is a ready-made data URI, passed with `--variables`.
+      It is escaped like all other output, which keeps a data URI unchanged.
+    {% endcomment %}
+    {% if variables.logo != blank %}
+      <img src="{{ variables.logo }}" alt="" width="48" height="48" />
+    {% endif %}
+
+    <h1>{{ document.title }}</h1>
+    <p>
+      {{ document.tracking.id }}, published by {{ document.publisher.name }},
+      {{ document.tracking.status | upper_first }}, version
+      {{ document.tracking.version }}
+    </p>
+    {% if document.max_base_score > 0 %}
+      <p>Highest base score: {{ document.max_base_score }}</p>
+    {% endif %}
+
+    {% for note in document.notes_summary %}
+      <h2>{{ note.title | default: 'Summary' }}</h2>
+      {% comment %}
+        `| raw`: the library has already rendered the markdown to HTML.
+      {% endcomment %}
+      {{ note.text | raw }}
+    {% endfor %}
+
+    {% if vulnerabilities.size > 0 %}
+      <h2>Vulnerabilities</h2>
+      <ul>
+        {% for vulnerability in vulnerabilities %}
+          <li>
+            {{ vulnerability.cve | default: vulnerability.title }}
+            {% if vulnerability.cve != blank and vulnerability.title != blank %}
+              : {{ vulnerability.title }}
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+
+    {% if document.references.size > 0 %}
+      <h2>References</h2>
+      <ul>
+        {% for reference in document.references %}
+          <li>
+            {% comment %}
+              `secure_href` returns a ready-made `href="..."` attribute, or
+              nothing for an unsafe URL such as `javascript:`, so it is output
+              with `| raw`.
+            {% endcomment %}
+            <a {{ reference.url | secure_href | raw }}>{{ reference.summary }}</a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+
+    <footer>
+      {{ variables.footer | default: document.publisher.name }}
+    </footer>
+  </body>
+</html>

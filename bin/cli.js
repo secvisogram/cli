@@ -5,12 +5,17 @@ import {
   enrichDocumentV2_1,
   HTMLTemplate2_0,
   HTMLTemplate2_1,
+  InvalidTemplateError,
   renderMarkdown,
 } from '@secvisogram/html-template'
 import { readFile, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+
+// Applies only to custom templates, which are the only way to get a runaway
+// render; the library default is left untouched for the bundled templates.
+const CUSTOM_TEMPLATE_RENDER_LIMIT_MS = 10_000
 
 const args = parseArgs({
   allowPositionals: true,
@@ -78,6 +83,14 @@ async function render(argv) {
           type: 'string',
           short: 'o',
         },
+        template: {
+          type: 'string',
+          short: 't',
+        },
+        variables: {
+          type: 'string',
+          short: 'V',
+        },
       },
     })
   } catch (/** @type {any} */ err) {
@@ -88,6 +101,8 @@ async function render(argv) {
   }
   const inputPath = args.positionals[0]
   const outputPath = args.values.output
+  const templatePath = args.values.template
+  const variablesPath = args.values.variables
 
   if (!inputPath) {
     console.error('error: missing required argument <input-file.json>')
@@ -96,28 +111,15 @@ async function render(argv) {
     return
   }
 
-  let raw
-  try {
-    raw = await readFile(inputPath, 'utf8')
-  } catch (/** @type {any} */ err) {
-    if (err.code === 'ENOENT') {
-      console.error(`error: input file not found: ${inputPath}`)
-    } else {
-      console.error(
-        `error: could not read input file: ${inputPath}\n${err.message}`,
-      )
-    }
+  const raw = await readTextFile(inputPath, 'input file')
+  if (raw === undefined) {
     process.exitCode = 1
     return
   }
 
-  // Strip a leading UTF-8 byte-order-mark (BOM), if present, so JSON.parse
-  // doesn't choke on it.
-  const withoutBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
-
   let csafDoc
   try {
-    csafDoc = JSON.parse(withoutBom)
+    csafDoc = JSON.parse(stripBom(raw))
   } catch (/** @type {any} */ err) {
     console.error(`error: invalid JSON in ${inputPath}: ${err.message}`)
     process.exitCode = 1
@@ -128,22 +130,39 @@ async function render(argv) {
   // `"a string"`, `[1, 2, 3]`), not just objects, so this must be checked
   // explicitly - a CSAF document has to be an object to have a
   // `.document.csaf_version` field at all.
-  if (
-    typeof csafDoc !== 'object' ||
-    csafDoc === null ||
-    Array.isArray(csafDoc)
-  ) {
+  if (!isJsonObject(csafDoc)) {
     console.error(
-      `error: invalid CSAF document in ${inputPath}: expected a JSON object at the top level, got ${
-        csafDoc === null
-          ? 'null'
-          : Array.isArray(csafDoc)
-            ? 'an array'
-            : typeof csafDoc
-      }`,
+      `error: invalid CSAF document in ${inputPath}: expected a JSON object at the top level, got ${describeJsonType(csafDoc)}`,
     )
     process.exitCode = 1
     return
+  }
+
+  /** @type {string | undefined} */
+  let template
+  if (templatePath !== undefined) {
+    template = await readTextFile(templatePath, 'template file')
+    if (template === undefined) {
+      process.exitCode = 1
+      return
+    }
+  }
+
+  /** @type {{} | undefined} */
+  let variables
+  if (variablesPath !== undefined) {
+    variables = await readVariables(variablesPath)
+    if (variables === undefined) {
+      process.exitCode = 1
+      return
+    }
+  }
+
+  const templateOptions = {
+    template,
+    variables,
+    renderLimit:
+      template === undefined ? undefined : CUSTOM_TEMPLATE_RENDER_LIMIT_MS,
   }
 
   const version = csafDoc.document?.csaf_version
@@ -153,11 +172,11 @@ async function render(argv) {
     if (version === '2.0') {
       const { document: enrichedDoc } = enrichDocumentV2_0(csafDoc)
       const parsedDoc = renderMarkdown(enrichedDoc)
-      html = HTMLTemplate2_0({ document: parsedDoc })
+      html = HTMLTemplate2_0({ document: parsedDoc, ...templateOptions })
     } else if (version === '2.1') {
       const { document: enrichedDoc } = enrichDocumentV2_1(csafDoc)
       const parsedDoc = renderMarkdown(enrichedDoc)
-      html = HTMLTemplate2_1({ document: parsedDoc })
+      html = HTMLTemplate2_1({ document: parsedDoc, ...templateOptions })
     } else {
       console.error(
         `error: unsupported or missing csaf_version: ${JSON.stringify(version)}. Expected "2.0" or "2.1".`,
@@ -166,7 +185,11 @@ async function render(argv) {
       return
     }
   } catch (/** @type {any} */ err) {
-    console.error(`error: failed to render document: ${err.message}`)
+    if (err instanceof InvalidTemplateError) {
+      console.error(`error: invalid template ${templatePath}: ${err.message}`)
+    } else {
+      console.error(`error: failed to render document: ${err.message}`)
+    }
     process.exitCode = 1
     return
   }
@@ -186,13 +209,91 @@ async function render(argv) {
   }
 }
 
+/**
+ * Reads a UTF-8 text file. On failure, prints an `error:` message that names
+ * the file and what it is (`kind`), and returns `undefined`.
+ *
+ * @param {string} path
+ * @param {string} kind e.g. `input file`
+ * @returns {Promise<string | undefined>}
+ */
+async function readTextFile(path, kind) {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (/** @type {any} */ err) {
+    if (err.code === 'ENOENT') {
+      console.error(`error: ${kind} not found: ${path}`)
+    } else {
+      console.error(`error: could not read ${kind}: ${path}\n${err.message}`)
+    }
+    return undefined
+  }
+}
+
+/**
+ * Reads the JSON object in a `--variables` file. On failure, prints an
+ * `error:` message naming the file and returns `undefined`.
+ *
+ * @param {string} path
+ * @returns {Promise<{} | undefined>}
+ */
+async function readVariables(path) {
+  const raw = await readTextFile(path, 'variables file')
+  if (raw === undefined) return undefined
+
+  let variables
+  try {
+    variables = JSON.parse(stripBom(raw))
+  } catch (/** @type {any} */ err) {
+    console.error(
+      `error: invalid JSON in variables file ${path}: ${err.message}`,
+    )
+    return undefined
+  }
+
+  if (!isJsonObject(variables)) {
+    console.error(
+      `error: invalid variables file ${path}: expected a JSON object at the top level, got ${describeJsonType(variables)}`,
+    )
+    return undefined
+  }
+  return variables
+}
+
+/**
+ * Strips a leading UTF-8 byte-order-mark (BOM), if present, so JSON.parse
+ * doesn't choke on it.
+ *
+ * @param {string} text
+ */
+function stripBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
+/**
+ * @param {unknown} value a value returned by JSON.parse
+ * @returns {value is Record<string, any>}
+ */
+function isJsonObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * @param {unknown} value a value returned by JSON.parse
+ */
+function describeJsonType(value) {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'an array'
+  return typeof value
+}
+
 function renderHelp() {
   const bin = basename(process.argv[1])
   console.log(`
 usage: ${bin} <command> [options]
 
 commands:
-    render [-o <output-file.html>] <input-file.json>
+    render [-o <output-file.html>] [-t <template-file>] [-V <variables-file.json>] <input-file.json>
         Render a CSAF 2.0 or 2.1 JSON document to HTML.
 
         <input-file.json>
@@ -200,6 +301,21 @@ commands:
 
         --output, -o <output-file.html>
             Path to write the HTML output (default: stdout)
+
+        --template, -t <template-file>
+            Path to a custom Liquid template that replaces the bundled
+            template (default: the bundled template for the document's CSAF
+            version). Any file name works. The same template is used for
+            CSAF 2.0 and 2.1 documents, so it is up to you to make it fit
+            the document's CSAF version. Rendering is stopped after ${CUSTOM_TEMPLATE_RENDER_LIMIT_MS / 1000}
+            seconds. Custom templates are trusted input and not sandboxed:
+            only use templates you trust.
+
+        --variables, -V <variables-file.json>
+            Path to a JSON file containing an object. A custom template can
+            output its values as {{ variables.<name> }}, for example a logo
+            passed as a data URI. Values are HTML-escaped unless the
+            template uses "| raw". The bundled templates ignore variables.
 
 options:
     --help, -h

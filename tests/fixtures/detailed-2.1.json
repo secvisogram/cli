@@ -1,0 +1,60 @@
+{
+  "document": {
+    "title": "Detailed Advisory 2.1",
+    "category": "csaf_base",
+    "csaf_version": "2.1",
+    "distribution": {
+      "tlp": {
+        "label": "WHITE"
+      }
+    },
+    "lang": "en",
+    "publisher": {
+      "category": "vendor",
+      "name": "Acme Inc",
+      "namespace": "https://example.com"
+    },
+    "tracking": {
+      "id": "ACME-2024-002",
+      "status": "final",
+      "version": "1",
+      "initial_release_date": "2024-01-01T00:00:00Z",
+      "current_release_date": "2024-01-01T00:00:00Z",
+      "revision_history": [
+        {
+          "date": "2024-01-01T00:00:00Z",
+          "number": "1",
+          "summary": "Initial version."
+        }
+      ]
+    },
+    "notes": [
+      {
+        "category": "summary",
+        "title": "Overview",
+        "text": "**Heads up** for everyone"
+      }
+    ],
+    "references": [
+      {
+        "category": "external",
+        "summary": "Vendor page",
+        "url": "https://example.com/advisory"
+      },
+      {
+        "category": "external",
+        "summary": "Unsafe link",
+        "url": "javascript:alert(1)"
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "cve": "CVE-2024-0001",
+      "title": "Buffer overflow"
+    },
+    {
+      "title": "Untitled flaw without CVE"
+    }
+  ]
+}
