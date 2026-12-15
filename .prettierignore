@@ -2,3 +2,4 @@
 /coverage
 tests/fixtures/invalid.json
 /css
+tests/fixtures/variables-invalid.json
